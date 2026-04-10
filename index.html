@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Demo Baronês — Simulação de atendimento</title>
+  <style>
+    body { font-family: Inter, Roboto, Arial, sans-serif; background:#f4f6f8; margin:0; display:flex; height:100vh; align-items:center; justify-content:center; }
+    .container { width:420px; max-width:96%; background:white; border-radius:10px; box-shadow:0 6px 24px rgba(10,20,30,0.12); overflow:hidden; display:flex; flex-direction:column; }
+    .header { padding:14px 16px; background:#0f3460; color:#fff; display:flex; align-items:center; gap:10px; }
+    .header .title { font-weight:600; }
+    .chat { padding:12px; height:420px; overflow:auto; background:linear-gradient(#fff,#f8fbff); display:flex; flex-direction:column; gap:8px; }
+    .msg { max-width:82%; padding:10px 12px; border-radius:12px; line-height:1.3; }
+    .user { align-self:flex-end; background:#0f3460; color:#fff; border-bottom-right-radius:4px; }
+    .bot { align-self:flex-start; background:#eef6ff; color:#022047; border-bottom-left-radius:4px; }
+    .meta { font-size:12px; color:#5b6b7a; margin:4px 8px; }
+    .input-area { display:flex; gap:8px; padding:12px; border-top:1px solid #eef2f6; }
+    input[type="text"] { flex:1; padding:10px 12px; border-radius:8px; border:1px solid #d6e1ee; font-size:14px; }
+    button { padding:10px 12px; border-radius:8px; border:0; background:#1774ff; color:white; cursor:pointer; }
+    button.ghost { background:#eef2f6; color:#022047; }
+    .typing { font-style:italic; font-size:13px; color:#6b7a89; margin-left:8px; }
+    .hint { font-size:12px; color:#7b8a98; padding:8px 12px; background:#fbfdff; border-top:1px solid #eef2f6; }
+    .pre-send { font-size:13px; color:#0f3460; padding:10px 12px; background:#eef6ff; }
+  </style>
+</head>
+<body>
+  <div class="container" role="main" aria-label="Demo de atendimento Baronês">
+    <div class="header">
+      <div style="width:44px;height:44px;border-radius:8px;background:#ffd27a;display:flex;align-items:center;justify-content:center;font-weight:700;color:#3a2b00">B</div>
+      <div>
+        <div class="title">Baronês — Simulação</div>
+        <div style="font-size:12px;opacity:0.9">O dono digita primeiro. O bot responde com naturalidade em 3–6s.</div>
+      </div>
+    </div>
+
+    <div class="pre-send">
+      Antes de entregar o aparelho, diga: "É só digitar algo como: 'Quero reservar sábado às 20h', 'Mostra o cardápio' ou 'Tem iFood?'."
+    </div>
+
+    <div id="chat" class="chat" aria-live="polite"></div>
+
+    <div class="hint">Exemplos: "Quero reservar sábado às 20h", "Mostra o cardápio", "Tem iFood?", "Recebi cobrança errada".</div>
+
+    <div class="input-area">
+      <input id="input" type="text" placeholder="Escreva uma mensagem e pressione Enter..." aria-label="Mensagem do usuário" />
+      <button id="send">Enviar</button>
+      <button id="clear" class="ghost">Limpar</button>
+    </div>
+  </div>
+
+<script>
+/* Demo ajustado: se o usuário enviar só uma saudação, o bot responde "Como posso ajudar?".
+   Pausa de 3-6s para naturalidade. Salve como index.html e publique no GitHub Pages
+   (ou abra localmente no navegador). */
+
+const chatEl = document.getElementById('chat');
+const inputEl = document.getElementById('input');
+const sendBtn = document.getElementById('send');
+const clearBtn = document.getElementById('clear');
+
+let state = { intent: null, slots: {}, awaiting: null };
+
+function addMessage(text, who='bot') {
+  const div = document.createElement('div');
+  div.className = 'msg ' + (who === 'user' ? 'user' : 'bot');
+  div.innerText = text;
+  chatEl.appendChild(div);
+  chatEl.scrollTop = chatEl.scrollHeight;
+}
+
+function showTyping(cb, min=3000, max=6000) {
+  const tip = document.createElement('div');
+  tip.className = 'meta';
+  tip.id = 'typing';
+  tip.innerText = 'Baronês está digitando...';
+  chatEl.appendChild(tip);
+  chatEl.scrollTop = chatEl.scrollHeight;
+  const t = Math.floor(Math.random() * (max - min)) + min;
+  setTimeout(() => { const el = document.getElementById('typing'); if (el) el.remove(); cb(); }, t);
+}
+
+function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+const greetingsWords = /\b(?:boa tarde|boa noite|bom dia|oi|olá|ola|opa)\b/i;
+const greetings = ["Boa noite!", "Boa tarde!", "Olá!", "Oi!"];
+
+const patterns = [
+  { name: 'reserva', re: /\b(reserva|reservar|mesa|reservas|agendar)\b/i },
+  { name: 'cardapio', re: /\b(cardápio|cardapio|menu|prato|risoto|bacalhau|fil[eé]|pintado|salmão|mignon)\b/i },
+  { name: 'delivery', re: /\b(delivery|entrega|ifood|pedido|entregam)\b/i },
+  { name: 'reclamacao', re: /\b(reclamação|reclamacao|reclamar|queixa|problema|errado|conta|cobrança|cobranca)\b/i },
+  { name: 'horario', re: /\b(hora|horário|horario|aberto|fechado|funciona)\b/i },
+  { name: 'musica', re: /\b(música|ao vivo|show|banda|agenda)\b/i },
+  { name: 'preco', re: /\b(preço|preco|valor|quanto custa|faixa)\b/i },
+];
+
+const fallback = [
+  "Claro — posso ajudar com reservas, cardápio, entrega (iFood) ou atendimento sobre a conta. O que prefere?",
+  "Posso explicar cada opção: reservas, cardápio, delivery ou reclamações. Qual você quer ver agora?",
+  "Posso ajudar com reservas, ver o cardápio ou acionar o gerente para reclamações. O que você prefere?"
+];
+
+const slotQuestions = {
+  date: ["Para qual dia seria a reserva?", "Que dia você prefere?"],
+  time: ["Qual o horário, por favor?", "A que horas seria?"],
+  people: ["Quantas pessoas serão?", "Pra quantas pessoas devo reservar?"],
+  name: ["Qual nome está na reserva?", "Em nome de quem está a reserva?"],
+  phone: ["Qual telefone para contato?", "Me passa um telefone, por favor?"]
+};
+
+function detectDate(text) {
+  if (/\bhoje\b/i.test(text)) return new Date().toISOString().slice(0,10);
+  if (/\bamanhã\b|\bamanha\b/i.test(text)) { const d=new Date(); d.setDate(d.getDate()+1); return d.toISOString().slice(0,10); }
+  const m1 = text.match(/\b(\d{4}-\d{2}-\d{2})\b/); if (m1) return m1[1];
+  const m2 = text.match(/\b(\d{2}\/\d{2}\/\d{4}|\d{2}\/\d{2})\b/); if (m2) return m2[1];
+  return null;
+}
+function detectTime(text) {
+  const m = text.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/); if (m) return m[0];
+  const m2 = text.match(/\b(\d{1,2})h\b/); if (m2) return m2[1] + ":00";
+  return null;
+}
+function detectNumber(text) {
+  const m = text.match(/\b([1-9]|1[0-9]|20)\b/); if (m) return m[0];
+  const words = { 'duas':2,'dois':2,'três':3,'tres':3,'quatro':4,'cinco':5,'seis':6 };
+  for (const w in words) if (new RegExp('\\b'+w+'\\b','i').test(text)) return ''+words[w];
+  return null;
+}
+
+function processMessage(text) {
+  text = text.trim();
+  if (!text) return;
+  addMessage(text, 'user');
+  inputEl.value = '';
+
+  // If we were filling reservation slots, handle that first
+  if (state.intent === 'reserva' && state.awaiting) {
+    handleReservationSlot(text);
+    return;
+  }
+
+  // If message is mainly a greeting (short and matching greeting words), respond with "Como posso ajudar?"
+  const isGreetingOnly = greetingsWords.test(text) && text.length <= 25 && !/[?.,\/\\]/.test(text);
+  if (isGreetingOnly) {
+    showTyping(() => {
+      const greet = pick(greetings);
+      addMessage(`${greet} Como posso ajudar?`);
+    });
+    return;
+  }
+
+  // detect intent
+  let intent = null;
+  for (const p of patterns) if (p.re.test(text)) { intent = p.name; break; }
+
+  // If message looks like a list/options (contains commas or slashes or multiple lines), treat specially
+  const looksLikeOptions = (text.split(/\n/).length > 1) || text.includes('/') || (text.match(/,/g) && text.match(/,/g).length >= 1);
+
+  if (looksLikeOptions) {
+    showTyping(() => {
+      const greet = pick(greetings);
+      addMessage(`${greet} Obrigado — vi as opções que você enviou. Quer que eu explique cada uma (reservas, cardápio, delivery, reclamações) ou prefere que eu detalhe só uma delas por vez?`);
+    });
+    return;
+  }
+
+  if (!intent) {
+    showTyping(() => {
+      const greet = pick(greetings);
+      addMessage(`${greet} ${pick(fallback)}`);
+    });
+    return;
+  }
+
+  // handle intents with a natural greeting
+  if (intent === 'reserva') {
+    state.intent = 'reserva'; state.slots = {}; state.awaiting = null;
+    showTyping(() => {
+      const greet = pick(greetings);
+      addMessage(`${greet} Perfeito — posso ajudar com a reserva. Pra começar: para qual dia você quer reservar?`);
+      state.awaiting = 'date';
+    });
+    return;
+  }
+
+  if (intent === 'cardapio') {
+    showTyping(() => {
+      const greet = pick(greetings);
+      const replies = [
+        "Temos Bacalhau do Chefe, Filé Mignon Baronês, Pintado Bella Munier e risotos que mudam conforme a semana. Quer sugestões por categoria (carnes, peixes, petiscos)?",
+        "No cardápio destacamos Bacalhau (1 ou 2 pessoas), Filé Mignon e opções do dia. Prefere ver entradas ou pratos principais?"
+      ];
+      addMessage(`${greet} ${pick(replies)}`);
+    });
+    return;
+  }
+
+  if (intent === 'delivery') {
+    showTyping(() => {
+      const greet = pick(greetings);
+      addMessage(`${greet} Fazemos entrega via iFood. Quer que eu procure o link do delivery ou prefere pedir por aqui?`);
+    });
+    return;
+  }
+
+  if (intent === 'reclamacao') {
+    showTyping(() => {
+      const greet = pick(greetings);
+      addMessage(`${greet} Sinto muito por isso — posso anotar o problema e pedir que o gerente fale com você. Pode me dizer o que ocorreu?`);
+    });
+    return;
+  }
+
+  if (intent === 'horario') {
+    showTyping(() => {
+      const greet = pick(greetings);
+      addMessage(`${greet} Funcionamos Terça a Domingo, das 11:00 às 01:00. Deseja saber se temos mesa hoje?`);
+    });
+    return;
+  }
+
+  if (intent === 'musica') {
+    showTyping(() => {
+      const greet = pick(greetings);
+      addMessage(`${greet} Temos música ao vivo em noites selecionadas. Quer a agenda desta semana?`);
+    });
+    return;
+  }
+
+  if (intent === 'preco') {
+    showTyping(() => {
+      const greet = pick(greetings);
+      addMessage(`${greet} A média por pessoa fica entre R$51 e R$130. Quer sugestões na faixa de R$60–80?`);
+    });
+    return;
+  }
+
+  // fallback
+  showTyping(() => {
+    const greet = pick(greetings);
+    addMessage(`${greet} ${pick(fallback)}`);
+  });
+}
+
+function handleReservationSlot(text) {
+  const slot = state.awaiting;
+  if (!slot) { state.intent = null; state.slots = {}; state.awaiting = null; showTyping(()=>addMessage("Desculpe, vamos começar de novo. Para que data você quer reservar?")); state.intent='reserva'; state.awaiting='date'; return; }
+
+  let detected = null;
+  if (slot === 'date') detected = detectDate(text);
+  if (slot === 'time') detected = detectTime(text);
+  if (slot === 'people') detected = detectNumber(text);
+  if (slot === 'name') detected = text;
+  if (slot === 'phone') detected = text.replace(/[^\d+]/g, '');
+
+  if (!detected) {
+    showTyping(() => addMessage(pick(slotQuestions[slot])));
+    return;
+  }
+
+  state.slots[slot] = detected;
+  const order = ['date','time','people','name','phone'];
+  const idx = order.indexOf(slot);
+  const next = order[idx+1];
+
+  if (next) {
+    state.awaiting = next;
+    showTyping(() => addMessage(pick(slotQuestions[next])));
+    return;
+  }
+
+  // confirm
+  state.awaiting = null;
+  const s = state.slots;
+  showTyping(() => {
+    addMessage(`Pronto — registrei a reserva para ${s.people} pessoa(s) em ${s.date} às ${s.time}. Nome: ${s.name}. Telefone: ${s.phone}.`);
+    setTimeout(() => {
+      addMessage("Vou deixar a mesa reservada e enviaríamos um lembrete 2 horas antes. Quer que eu confirme agora mesmo ou prefere alterar algo?");
+    }, 700);
+    state.intent = null; state.slots = {};
+  }, 500, 1200);
+}
+
+sendBtn.addEventListener('click', () => processMessage(inputEl.value));
+inputEl.addEventListener('keypress', (e) => { if (e.key === 'Enter') { e.preventDefault(); processMessage(inputEl.value); }});
+clearBtn.addEventListener('click', () => { chatEl.innerHTML = ''; state = { intent:null, slots:{}, awaiting:null }; });
+
+</script>
+</body>
+</html>
